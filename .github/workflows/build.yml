@@ -1,0 +1,105 @@
+name: Build PixelOS 17 (spes)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: 'Target build (bacon = Full ROM zip, bootimage = Test boot.img saja)'
+        required: true
+        default: 'bacon'
+        type: choice
+        options:
+          - bacon
+          - bootimage
+      rclone_remote:
+        description: 'Nama remote dan folder tujuan rclone (contoh: gdrive:ROM_Builds)'
+        required: true
+        default: 'gdrive:ROM_Builds'
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Bersihkan Ruang Disk Runner
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Siapkan Direktori Kerja & Swap 16GB
+        run: |
+          sudo mkdir -p /mnt/rom
+          sudo chown -R $USER:$USER /mnt/rom
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          df -h
+
+      - name: Install Dependensi Build AOSP
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 rclone
+
+      - name: Konfigurasi Git & Repo Tool
+        run: |
+          git config --global user.name "kucing-ops"
+          git config --global user.email "kucing-ops@users.noreply.github.com"
+          git config --global color.ui false
+          mkdir -p ~/bin
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Repo Init & Shallow Sync PixelOS (seventeen)
+        working-directory: /mnt/rom
+        run: |
+          repo init --depth=1 -u https://github.com/PixelOS-AOSP/android_manifest.git -b seventeen --git-lfs
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j$(nproc --all)
+
+      - name: Clone Device, Vendor, Kernel & Hardware Trees (spes)
+        working-directory: /mnt/rom
+        run: |
+          rm -rf hardware/xiaomi
+          git clone --depth=1 https://github.com/Angxddeep/android_device_xiaomi_spes.git -b seventeen device/xiaomi/spes
+          git clone --depth=1 https://github.com/crdroidandroid/android_vendor_xiaomi_spes.git -b 17.0-spes vendor/xiaomi/spes
+          git clone --depth=1 https://github.com/Angxddeep/android_kernel_xiaomi_spes.git -b seventeen kernel/xiaomi/spes
+          git clone --depth=1 https://github.com/PixelOS-AOSP/android_hardware_xiaomi.git -b seventeen hardware/xiaomi
+
+      - name: Bersihkan .repo Sebelum Compile untuk Hemat Ruang
+        working-directory: /mnt/rom
+        run: |
+          rm -rf .repo
+          df -h
+
+      - name: Compile PixelOS untuk spes
+        working-directory: /mnt/rom
+        run: |
+          export BUILD_USERNAME=kucing-ops
+          export BUILD_HOSTNAME=github-actions
+          source build/envsetup.sh
+          lunch custom_spes-bp4a-userdebug || lunch custom_spes-userdebug
+          mka ${{ github.event.inputs.build_target }} -j$(nproc --all)
+
+      - name: Upload Hasil Build ke Google Drive
+        if: success()
+        working-directory: /mnt/rom
+        env:
+          RCLONE_CONFIG_DATA: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          if [ -z "$RCLONE_CONFIG_DATA" ]; then
+            echo "Secret RCLONE_CONFIG belum diisi, melewati proses upload."
+            exit 1
+          fi
+          mkdir -p ~/.config/rclone
+          echo "$RCLONE_CONFIG_DATA" > ~/.config/rclone/rclone.conf
+          rclone copy out/target/product/spes/*.zip "${{ github.event.inputs.rclone_remote }}/" -P || true
+          rclone copy out/target/product/spes/boot.img "${{ github.event.inputs.rclone_remote }}/" -P || true
