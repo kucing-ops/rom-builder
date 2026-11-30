@@ -6,11 +6,11 @@ on:
       build_target:
         description: 'Target build (bacon = Full ROM zip, bootimage = Test boot.img saja)'
         required: true
-        default: 'bacon'
+        default: 'bootimage'
         type: choice
         options:
-          - bacon
           - bootimage
+          - bacon
       rclone_remote:
         description: 'Nama remote dan folder tujuan rclone (contoh: gdrive:ROM_Builds)'
         required: true
@@ -34,14 +34,16 @@ jobs:
           docker-images: true
           swap-storage: true
 
-      - name: Siapkan Direktori Kerja & Swap 16GB
+      - name: Siapkan Direktori Kerja & Swap Terpisah
         run: |
+          sudo rm -rf /opt/ghc /usr/local/share/boost /usr/share/swift || true
           sudo mkdir -p /mnt/rom
           sudo chown -R $USER:$USER /mnt/rom
-          sudo fallocate -l 16G /mnt/swapfile
-          sudo chmod 600 /mnt/swapfile
-          sudo mkswap /mnt/swapfile
-          sudo swapon /mnt/swapfile
+          # Taruh swapfile di partisi root (/) agar tidak memakan ruang /mnt
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
           df -h
 
       - name: Install Dependensi Build AOSP
@@ -63,7 +65,8 @@ jobs:
         working-directory: /mnt/rom
         run: |
           repo init --depth=1 -u https://github.com/PixelOS-AOSP/android_manifest.git -b seventeen --git-lfs
-          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j$(nproc --all)
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j4
+          df -h
 
       - name: Clone Device, Vendor, Kernel & Hardware Trees (spes)
         working-directory: /mnt/rom
